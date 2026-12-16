@@ -14,7 +14,10 @@ use tokio::{
     time::sleep,
 };
 
-use crate::distro;
+use crate::{
+    cleanup::{LABEL, SESSION_LABEL, session_id},
+    distro,
+};
 
 pub(crate) async fn streaming_print(mut stream: Pin<Box<dyn AsyncBufRead + Send>>, prefix: &str) {
     let mut buffer = [0; 1024];
@@ -29,6 +32,8 @@ pub(crate) async fn streaming_print(mut stream: Pin<Box<dyn AsyncBufRead + Send>
 pub(crate) async fn setup_mongo_container() -> Result<ContainerAsync<Mongo>> {
     let container = Mongo::default()
         .with_network("host")
+        .with_label(LABEL, "1")
+        .with_label(SESSION_LABEL, session_id())
         .with_mapped_port(27017, 27017.tcp())
         .with_env_var("MONGO_INITDB_ROOT_USERNAME", "root")
         .with_env_var("MONGO_INITDB_ROOT_PASSWORD", "pass")
@@ -83,6 +88,8 @@ pub(crate) async fn setup_server() -> Result<ContainerAsync<GenericImage>> {
         .build_image()
         .await?
         .with_network("host")
+        .with_label(LABEL, "1")
+        .with_label(SESSION_LABEL, session_id())
         .with_mapped_port(3000, 3000.tcp())
         .start()
         .await?;
@@ -111,7 +118,9 @@ pub(crate) async fn setup_distro(distro: distro::Distro) -> Result<distro::Distr
             &distro.script,
             Path::new(&format!("scripts/{}", &distro.script)),
         )
-        .with_network("host");
+        .with_network("host")
+        .with_label(LABEL, "1")
+        .with_label(SESSION_LABEL, session_id());
 
     if let Some(ref env) = distro.env {
         for (key, value) in env {
@@ -126,6 +135,7 @@ pub(crate) async fn setup_distro(distro: distro::Distro) -> Result<distro::Distr
     let name = format!("{}({}:{})", &distro.name, &distro.image, &distro.tag);
 
     let name2 = name.clone();
+    let name3 = name.clone();
 
     tokio::spawn(async move {
         streaming_print(stdout, &name).await;
@@ -137,9 +147,31 @@ pub(crate) async fn setup_distro(distro: distro::Distro) -> Result<distro::Distr
         streaming_print(stderr, &name2).await;
     });
 
+    // Poll for the exit code at a modest rate: polling in a tight loop floods the
+    // Docker API and makes Docker Desktop answer with 500s. A few consecutive
+    // transient errors are tolerated before giving up.
+    const MAX_CONSECUTIVE_ERRORS: u32 = 5;
+    let mut errors = 0;
+
     loop {
-        let Some(code) = container.exit_code().await? else {
-            continue;
+        sleep(Duration::from_secs(1)).await;
+
+        let code = match container.exit_code().await {
+            Ok(Some(code)) => code,
+            Ok(None) => {
+                errors = 0;
+                continue;
+            }
+            Err(e) => {
+                errors += 1;
+                if errors >= MAX_CONSECUTIVE_ERRORS {
+                    return Err(e.into());
+                }
+                eprintln!(
+                    "{name3}: failed to check exit status ({errors}/{MAX_CONSECUTIVE_ERRORS}): {e}"
+                );
+                continue;
+            }
         };
 
         if code == 0 {

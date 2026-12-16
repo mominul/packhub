@@ -3,7 +3,7 @@ use testcontainers_modules::{
     mongo::Mongo,
     testcontainers::{ContainerAsync, GenericImage},
 };
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 
 use crate::{
     containers::{setup_distro, setup_mongo_container, setup_server},
@@ -18,20 +18,12 @@ pub struct InfraTest {
     distro: JoinSet<Result<Distro>>,
 }
 
-pub(crate) async fn flatten<T>(handle: JoinHandle<Result<T>>) -> Result<T> {
-    match handle.await {
-        Ok(Ok(result)) => Ok(result),
-        Ok(Err(err)) => Err(err),
-        Err(err) => bail!("handling failed: {err}"),
-    }
-}
-
 impl InfraTest {
     pub(crate) async fn setup_infra() -> Result<Self> {
-        let handle1 = tokio::spawn(setup_mongo_container());
-        let handle2 = tokio::spawn(setup_server());
-
-        let (mongo, server) = match tokio::try_join!(flatten(handle1), flatten(handle2)) {
+        // Run both setups concurrently in this task rather than as detached
+        // `tokio::spawn` tasks, so cancelling the caller also cancels them and
+        // drops any container they already started while the runtime is alive.
+        let (mongo, server) = match tokio::try_join!(setup_mongo_container(), setup_server()) {
             Ok((mongo, server)) => (mongo, server),
             Err(err) => bail!("Failed to setup infrastructure: {err}"),
         };
@@ -56,10 +48,20 @@ impl InfraTest {
                 Ok(Err(err)) => {
                     match err.downcast::<DistroError>() {
                         Ok(err) => failed.push(err),
-                        Err(_) => bail!("Unexpected error in running distro"),
+                        Err(e) => {
+                            // Abort the remaining distros and wait for them, so their containers
+                            // are dropped while the runtime is still running.
+                            self.distro.shutdown().await;
+                            bail!("Unexpected error in running distro: {e:#}")
+                        }
                     };
                 }
-                Err(err) => bail!("Distro task failed: {err}"),
+                Err(err) => {
+                    // Abort the remaining distros and wait for them, so their containers
+                    // are dropped while the runtime is still running.
+                    self.distro.shutdown().await;
+                    bail!("Distro task failed: {err}")
+                }
             };
         }
 
