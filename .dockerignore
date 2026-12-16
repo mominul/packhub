@@ -3,3 +3,4 @@ images/
 data/*
 !data/self-signed-certs/
 .github/
+nginx/

@@ -1,0 +1,89 @@
+# Rendered by the nginx image's envsubst entrypoint into /etc/nginx/conf.d/.
+# Only variables defined in the container environment are substituted, so
+# nginx runtime variables like $host are left untouched.
+
+limit_req_zone $binary_remote_addr zone=script:10m rate=2r/s;
+limit_req_zone $binary_remote_addr zone=repo:10m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=perip:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
+server_tokens off;
+
+upstream packhub {
+    server app:3000;
+    keepalive 16;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${PACKHUB_NGINX_SERVER_NAME};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ${PACKHUB_NGINX_SERVER_NAME};
+
+    ssl_certificate /etc/letsencrypt/live/${PACKHUB_NGINX_SERVER_NAME}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${PACKHUB_NGINX_SERVER_NAME}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    limit_conn perip 20;
+
+    root /usr/share/nginx/html;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location = / {
+        try_files /index.html =404;
+    }
+
+    location /assets/ {
+        expires 7d;
+        try_files $uri =404;
+    }
+
+    location /sh/ {
+        limit_req zone=script burst=10 nodelay;
+        proxy_pass http://packhub;
+    }
+
+    # Package pool routes stream large files from GitHub through the app.
+    location ~ ^/v[12]/ {
+        limit_req zone=repo burst=40 nodelay;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_pass http://packhub;
+    }
+
+    location = /health {
+        proxy_pass http://packhub;
+    }
+
+    location / {
+        return 404;
+    }
+}

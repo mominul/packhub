@@ -4,7 +4,7 @@ services:
     container_name: packhub_mongodb
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${PACKHUB_DB_USER}
       MONGO_INITDB_ROOT_PASSWORD: ${PACKHUB_DB_PASSWORD}
@@ -34,12 +34,26 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
-    ports:
-      - "80:80"
-      - "443:443"
+    expose:
+      - "3000"
     volumes:
       - ./.env:/app/.env:ro
       - ./key.gpg:/app/key.gpg:ro
+
+  nginx:
+    image: nginx:stable
+    container_name: packhub_nginx
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PACKHUB_NGINX_SERVER_NAME: ${PACKHUB_NGINX_SERVER_NAME}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./pages:/usr/share/nginx/html:ro
       - ${PACKHUB_DOCKER_LETSENCRYPT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
       - ${PACKHUB_DOCKER_ACME_WEBROOT:-/var/www/packhub-acme}:/var/www/acme:ro
 

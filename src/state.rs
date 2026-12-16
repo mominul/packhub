@@ -89,17 +89,8 @@ impl AppState {
 }
 
 #[cfg(test)]
-static INIT: std::sync::Once = std::sync::Once::new();
-
-#[cfg(test)]
 impl AppState {
     pub async fn initialize_for_test() -> Self {
-        INIT.call_once(|| {
-            rustls::crypto::aws_lc_rs::default_provider()
-                .install_default()
-                .unwrap();
-        });
-
         let uri = format!(
             "mongodb://{}:{}@{}:27017",
             var("PACKHUB_DB_USER").unwrap(),

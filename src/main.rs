@@ -1,8 +1,10 @@
 use std::{env::args, net::SocketAddr};
 
-use axum_server::tls_rustls::RustlsConfig;
 use dotenvy::{dotenv, var};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+};
 use tokio_cron_scheduler::{Job, JobScheduler};
 use tracing::{Level, info, error};
 use tracing_subscriber::{filter::Targets, prelude::*};
@@ -20,10 +22,6 @@ async fn main() {
         .with(tracing_subscriber::fmt::layer())
         .with(filter)
         .init();
-
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .unwrap();
 
     if dotenv().is_err() {
         info!("No .env file found");
@@ -68,51 +66,30 @@ async fn main() {
         .parse()
         .unwrap();
 
-    let https_addr: SocketAddr = format!("0.0.0.0:{}", var("PACKHUB_HTTPS_PORT").unwrap())
-        .parse()
-        .unwrap();
-
     info!("listening on {}", http_addr);
-    info!("listening on {}", https_addr);
 
-    let cert_path = var("PACKHUB_CERT_PEM").unwrap();
-    let key_path = var("PACKHUB_KEY_PEM").unwrap();
+    let listener = TcpListener::bind(http_addr).await.unwrap();
 
-    let config = RustlsConfig::from_pem_file(&cert_path, &key_path)
+    axum::serve(listener, app(state))
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap();
-
-    spawn_sighup_reload(config.clone(), cert_path, key_path);
-
-    let http_server = axum_server::bind(http_addr).serve(app(state.clone()).into_make_service());
-
-    let https_server =
-        axum_server::bind_rustls(https_addr, config).serve(app(state).into_make_service());
-
-    let http = tokio::spawn(async { http_server.await.unwrap() });
-    let https = tokio::spawn(async { https_server.await.unwrap() });
-
-    _ = tokio::join!(http, https);
 }
 
-fn spawn_sighup_reload(config: RustlsConfig, cert_path: String, key_path: String) {
-    tokio::spawn(async move {
-        let mut sighup = match signal(SignalKind::hangup()) {
-            Ok(sighup) => sighup,
-            Err(err) => {
-                error!(error = %err, "failed to install SIGHUP handler");
-                return;
-            }
-        };
-
-        loop {
-            sighup.recv().await;
-            match config.reload_from_pem_file(&cert_path, &key_path).await {
-                Ok(()) => info!(cert = %cert_path, "reloaded TLS certificate"),
-                Err(err) => {
-                    error!(error = %err, "failed to reload TLS certificate; keeping previous cert");
-                }
-            }
+async fn shutdown_signal() {
+    let mut sigterm = match signal(SignalKind::terminate()) {
+        Ok(sigterm) => sigterm,
+        Err(err) => {
+            error!(error = %err, "failed to install SIGTERM handler");
+            std::future::pending::<()>().await;
+            return;
         }
-    });
+    };
+
+    tokio::select! {
+        _ = sigterm.recv() => {},
+        _ = tokio::signal::ctrl_c() => {},
+    }
+
+    info!("shutting down");
 }

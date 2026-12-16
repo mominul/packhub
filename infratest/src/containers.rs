@@ -47,7 +47,7 @@ pub(crate) async fn server_health_check() {
     let client = reqwest::Client::new();
 
     loop {
-        let resp = client.get("http://localhost:3000").send().await;
+        let resp = client.get("http://localhost:3000/health").send().await;
 
         match resp {
             Ok(r) if r.status().is_success() => {
@@ -75,9 +75,7 @@ pub(crate) async fn setup_server() -> Result<ContainerAsync<GenericImage>> {
         .with_dockerfile("images/server-ci.Dockerfile")
         .with_file("./scripts/run_server.sh", "run_server.sh")
         .with_file("../src", "src")
-        .with_file("../pages", "pages")
         .with_file("../templates", "templates")
-        .with_file("../data/self-signed-certs", "data/self-signed-certs")
         .with_file("../.env", ".env")
         .with_file("../Cargo.toml", "Cargo.toml")
         .build_image()
