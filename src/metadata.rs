@@ -74,7 +74,9 @@ mod tests {
         let data = read("data/OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb").unwrap();
         package.set_package_data(data);
 
-        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable).unwrap();
+        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable)
+            .await
+            .unwrap();
 
         let db = client.database("github");
         let collection = db.collection::<PackageMetadata>("test");

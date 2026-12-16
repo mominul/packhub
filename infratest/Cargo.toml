@@ -7,7 +7,4 @@ edition = "2024"
 tokio = { version = "1.0", features = ["full"] }
 anyhow = "1.0"
 reqwest = { version = "0.12", features = ["stream", "rustls-tls"] }
-testcontainers-modules = { version = "0.13", features = ["mongo"] }
-
-[patch.crates-io]
-testcontainers = { git = "https://github.com/mominul/testcontainers-rs.git", branch = "platform_config" }
+testcontainers-modules = { version = "0.16", features = ["mongo"] }

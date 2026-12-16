@@ -24,7 +24,7 @@ reqwest = { version = "0.12", features = ["stream", "rustls-tls"] }
 rustls = "0.23"
 ar = "0.9"
 libflate = "2"
-tar = "0.4"
+tar-codec = { version = "0.0.21", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
 md-5 = "0.10"
@@ -42,7 +42,7 @@ tokio-cron-scheduler = "0.15"
 [dev-dependencies]
 axum-test = "18"
 insta = { version = "1", features = ["filters"] }
-testcontainers-modules = { version = "0.11", features = ["mongo"] }
+testcontainers-modules = { version = "0.16", features = ["mongo"] }
 
 [profile.dev.package.insta]
 opt-level = 3

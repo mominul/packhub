@@ -1,4 +1,5 @@
-use std::io::Read;
+use std::io::{Cursor, Read};
+use std::pin::Pin;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{from_str, to_string};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
+use tar_codec::{Archive, Member, MemberPayload, TarArchive};
 
 use crate::{
     package::{Data, Package},
@@ -33,7 +35,7 @@ impl DebianPackage {
     /// Create a new Debian package from a package.
     ///
     /// Also sets metadata of the package.
-    pub fn from_package(package: &Package, channel: &ReleaseChannel) -> Result<Self> {
+    pub async fn from_package(package: &Package, channel: &ReleaseChannel) -> Result<Self> {
         // Create the debian package from the metadata if it is present.
         if let Data::Metadata(metadata) = package.data() {
             let package: DebianPackage = from_str(&metadata)?;
@@ -46,6 +48,7 @@ impl DebianPackage {
         };
 
         let control = read_control_file(&data)
+            .await
             .context("Error occurred while parsing the debian control file from package")?
             .trim_end()
             .to_owned();
@@ -95,7 +98,7 @@ impl DebianPackage {
     }
 }
 
-fn read_control_file(data: &[u8]) -> Result<String> {
+async fn read_control_file(data: &[u8]) -> Result<String> {
     let mut archive = ar::Archive::new(data);
 
     while let Some(entry_result) = archive.next_entry() {
@@ -111,25 +114,48 @@ fn read_control_file(data: &[u8]) -> Result<String> {
             let mut data = Vec::new();
             decoder.read_to_end(&mut data)?;
 
-            // Read the control.tar archive
-            let mut archive = tar::Archive::new(&data[..]);
-            for entry in archive.entries()? {
-                let mut entry = entry?;
-
-                let path = entry.path()?;
-                let path = path.to_str().unwrap();
-
-                if path == "./control" {
-                    let mut control = String::new();
-                    entry.read_to_string(&mut control)?;
-
-                    return Ok(control);
-                }
-            }
+            return read_control_from_tar(data).await;
         }
     }
 
     bail!("Control file not found");
+}
+
+/// Read the `control` file from an uncompressed control.tar archive.
+///
+/// The future is boxed as `Send + 'static` over owned data: proving `Send` for
+/// tar-codec's lending payload futures otherwise trips rustc's higher-ranked
+/// lifetime limitation once this is awaited inside an axum handler.
+fn read_control_from_tar(data: Vec<u8>) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        let mut members = TarArchive::new(Cursor::new(data)).members();
+
+        while let Some(member) = members.next().await? {
+            let Member::File {
+                metadata,
+                size,
+                mut payload,
+                ..
+            } = member
+            else {
+                continue;
+            };
+
+            if metadata.path != "./control" && metadata.path != "control" {
+                continue;
+            }
+
+            let mut control = Vec::with_capacity(size as usize);
+            let mut chunk = Vec::new();
+            while payload.next_chunk(&mut chunk, 8192).await? {
+                control.extend_from_slice(&chunk);
+            }
+
+            return Ok(String::from_utf8(control)?);
+        }
+
+        bail!("Control file not found");
+    })
 }
 
 #[cfg(test)]
@@ -139,35 +165,43 @@ mod tests {
     use super::*;
     use crate::package::tests::package;
 
-    #[test]
-    fn test_parsing() {
+    #[tokio::test]
+    async fn test_parsing() {
         let package = package("OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb");
         let data = read("data/OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb").unwrap();
         package.set_package_data(data);
 
-        let deb = DebianPackage::from_package(&package, &ReleaseChannel::Stable).unwrap();
+        let deb = DebianPackage::from_package(&package, &ReleaseChannel::Stable)
+            .await
+            .unwrap();
         assert_eq!(deb.get_arch(), Some(Arch::Amd64));
     }
 
-    #[test]
+    #[tokio::test]
     #[should_panic]
-    fn test_without_data() {
+    async fn test_without_data() {
         let package = package("OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb");
 
-        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable).unwrap();
+        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable)
+            .await
+            .unwrap();
     }
 
-    #[test]
-    fn test_loading_from_metadata() {
+    #[tokio::test]
+    async fn test_loading_from_metadata() {
         let package = package("OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb");
         let data = read("data/OpenBangla-Keyboard_2.0.0-ubuntu20.04.deb").unwrap();
         package.set_package_data(data);
 
-        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable).unwrap();
+        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable)
+            .await
+            .unwrap();
 
         // The package data should have been replaced by the metadata
         assert!(matches!(package.data(), Data::Metadata(_)));
 
-        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable).unwrap();
+        let _ = DebianPackage::from_package(&package, &ReleaseChannel::Stable)
+            .await
+            .unwrap();
     }
 }
