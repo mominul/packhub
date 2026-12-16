@@ -34,7 +34,7 @@ pub mod cron;
 static REQWEST: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::ClientBuilder::new()
         .use_rustls_tls()
-        .user_agent("PackHub/1.0 (https://packhub.dev)")
+        .user_agent("PackHub/1.0 (https://github.com/mominul/packhub)")
         .build()
         .unwrap()
 });
