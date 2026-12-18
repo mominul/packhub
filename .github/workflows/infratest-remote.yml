@@ -1,0 +1,26 @@
+name: Daily packhub.dev Distribution Test
+
+on:
+  schedule:
+    - cron: "0 3 * * *"   # every day at 03:00 UTC
+  workflow_dispatch:       # allow manual runs from the Actions tab
+
+concurrency:
+  group: infratest-remote
+  cancel-in-progress: false
+
+jobs:
+  infratest-remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install latest stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and run infratest against packhub.dev
+        run: |
+          cd infratest
+          cargo run -- --remote

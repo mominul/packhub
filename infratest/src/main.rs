@@ -7,13 +7,55 @@ mod containers;
 mod distro;
 mod infra;
 
+const DEFAULT_REMOTE: &str = "https://packhub.dev";
+
+const USAGE: &str = "\
+Usage: infratest [--remote [URL]]
+
+Options:
+  --remote [URL]  Test the distros against a deployed server instead of
+                  local containers (default URL: https://packhub.dev)
+  -h, --help      Print this help";
+
+/// Returns the remote server URL to test against, or `None` to test local containers.
+fn parse_args() -> Option<String> {
+    let mut remote = None;
+    let mut args = std::env::args().skip(1).peekable();
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--remote" => {
+                let url = args
+                    .next_if(|next| !next.starts_with('-'))
+                    .unwrap_or_else(|| DEFAULT_REMOTE.to_owned());
+                remote = Some(url);
+            }
+            _ if arg.starts_with("--remote=") => {
+                remote = Some(arg["--remote=".len()..].to_owned());
+            }
+            _ => {
+                eprintln!("Unknown argument: {arg}\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    remote.map(|url| url.trim_end_matches('/').to_owned())
+}
+
 #[tokio::main]
 async fn main() {
+    let remote = parse_args();
+
     // Containers left behind by earlier runs that were killed hard (e.g. SIGKILL).
     cleanup::remove_stale().await;
 
     // Run in a separate task so a panic surfaces as a JoinError and cleanup still runs.
-    let mut task = tokio::spawn(run());
+    let mut task = tokio::spawn(run(remote));
 
     let result = tokio::select! {
         joined = &mut task => joined
@@ -53,8 +95,17 @@ async fn main() {
     std::process::exit(code);
 }
 
-async fn run() -> Result<()> {
-    let mut infra = InfraTest::setup_infra().await?;
+async fn run(remote: Option<String>) -> Result<()> {
+    let mut infra = match remote {
+        Some(url) => {
+            println!("Testing distros against {url}");
+            InfraTest::remote(url).await?
+        }
+        None => {
+            println!("Testing distros against local server containers");
+            InfraTest::setup_infra().await?
+        }
+    };
 
     infra.add_distro(Distro::new(
         "single-pkg",
