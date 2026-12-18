@@ -6,15 +6,20 @@ use testcontainers_modules::{
 use tokio::task::JoinSet;
 
 use crate::{
-    containers::{setup_distro, setup_mongo_container, setup_server},
+    containers::{
+        LOCAL_URL, server_health_check, setup_distro, setup_mongo_container, setup_server,
+    },
     distro::{Distro, DistroError},
 };
 
 pub struct InfraTest {
+    // Held only to keep the local containers alive; `None` when testing a remote server.
     #[allow(dead_code)]
-    mongo: ContainerAsync<Mongo>,
+    mongo: Option<ContainerAsync<Mongo>>,
     #[allow(dead_code)]
-    server: ContainerAsync<GenericImage>,
+    server: Option<ContainerAsync<GenericImage>>,
+    /// Base URL of the PackHub server the distro scripts fetch from.
+    base_url: String,
     distro: JoinSet<Result<Distro>>,
 }
 
@@ -29,14 +34,29 @@ impl InfraTest {
         };
 
         Ok(Self {
-            mongo,
-            server,
+            mongo: Some(mongo),
+            server: Some(server),
+            base_url: LOCAL_URL.to_owned(),
+            distro: JoinSet::new(),
+        })
+    }
+
+    /// Test against an already deployed server instead of local containers.
+    pub(crate) async fn remote(url: String) -> Result<Self> {
+        server_health_check(&url).await?;
+
+        Ok(Self {
+            mongo: None,
+            server: None,
+            base_url: url,
             distro: JoinSet::new(),
         })
     }
 
     pub(crate) fn add_distro(&mut self, distro: Distro) {
-        self.distro.spawn(async move { setup_distro(distro).await });
+        let base_url = self.base_url.clone();
+        self.distro
+            .spawn(async move { setup_distro(distro, base_url).await });
     }
 
     pub(crate) async fn run_distros(&mut self) -> Result<()> {

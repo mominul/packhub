@@ -5,7 +5,7 @@ yes | dnf install wget sudo
 echo
 echo "Running the package key and repository setup script"
 
-wget -qO- http://localhost:3000/sh/yum/github/mominul/pack-exp3?ver=v1 | sh
+wget -qO- "${PACKHUB_URL:-http://localhost:3000}/sh/yum/github/mominul/pack-exp3?ver=v1" | sh
 return_value=$?
 
 if [ $return_value -ne 0 ]; then

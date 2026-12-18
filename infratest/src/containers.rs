@@ -1,6 +1,6 @@
 use std::{path::Path, pin::Pin, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use testcontainers_modules::{
     mongo::Mongo,
     testcontainers::{
@@ -45,29 +45,27 @@ pub(crate) async fn setup_mongo_container() -> Result<ContainerAsync<Mongo>> {
     Ok(container)
 }
 
-pub(crate) async fn server_health_check() {
+pub(crate) const LOCAL_URL: &str = "http://localhost:3000";
+
+pub(crate) async fn server_health_check(url: &str) -> Result<()> {
     let timeout_secs = 60;
     let mut elapsed = 0;
 
     let client = reqwest::Client::new();
 
     loop {
-        let resp = client.get("http://localhost:3000").send().await;
+        let resp = client.get(url).send().await;
 
         match resp {
             Ok(r) if r.status().is_success() => {
-                println!("Server is up!");
-                break;
+                println!("Server {url} is up!");
+                return Ok(());
             }
             _ => {
                 if elapsed >= timeout_secs {
-                    println!(
-                        "Error: Server did not start within {} seconds.",
-                        timeout_secs
-                    );
-                    return;
+                    bail!("Server {url} did not respond within {timeout_secs} seconds");
                 }
-                println!("Waiting for server...");
+                println!("Waiting for server {url}...");
                 sleep(Duration::from_secs(5)).await;
                 elapsed += 5;
             }
@@ -94,7 +92,7 @@ pub(crate) async fn setup_server() -> Result<ContainerAsync<GenericImage>> {
         .start()
         .await?;
 
-    server_health_check().await;
+    server_health_check(LOCAL_URL).await?;
 
     let stdout = container.stdout(true);
     tokio::spawn(async move {
@@ -110,7 +108,10 @@ pub(crate) async fn setup_server() -> Result<ContainerAsync<GenericImage>> {
     Ok(container)
 }
 
-pub(crate) async fn setup_distro(distro: distro::Distro) -> Result<distro::Distro> {
+pub(crate) async fn setup_distro(
+    distro: distro::Distro,
+    base_url: String,
+) -> Result<distro::Distro> {
     let mut container = GenericImage::new(&distro.image, &distro.tag)
         .with_entrypoint(&format!("./{}", &distro.script))
         .with_platform("linux/amd64")
@@ -120,7 +121,8 @@ pub(crate) async fn setup_distro(distro: distro::Distro) -> Result<distro::Distr
         )
         .with_network("host")
         .with_label(LABEL, "1")
-        .with_label(SESSION_LABEL, session_id());
+        .with_label(SESSION_LABEL, session_id())
+        .with_env_var("PACKHUB_URL", base_url);
 
     if let Some(ref env) = distro.env {
         for (key, value) in env {
